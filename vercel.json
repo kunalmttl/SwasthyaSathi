@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "index.js": {
-      "includeFiles": "{worker.html,node_modules/@ffmpeg-installer/**}",
+      "includeFiles": "{worker.html,asha.html,asha-client.js,node_modules/@ffmpeg-installer/**}",
       "maxDuration": 60
     }
   },

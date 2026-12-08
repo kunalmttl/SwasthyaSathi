@@ -1,19 +1,13 @@
 import axios from 'axios';
 import { pathToFileURL } from 'node:url';
-import { getSupabaseClient, getUserByPhone, createUserForOnboarding, updateUserByPhone, saveChatLog } from './db.js';
-import {
-  LANGUAGE_NAMES,
-  buildSpokenSummary,
-  downloadWhatsAppMedia,
-  findNearbyHospitals,
-  getGeminiAnalysis,
-  parseDataUri,
-  translateText
-} from './services.js';
-import { sendLocationRequest, sendText } from './onboarding.js';
-import { pcmToOpus } from './speech.js';
+import { getSupabaseClient, getUserByPhone, createUserForOnboarding, updateUserByPhone } from './db.js';
+import { sendVoice } from './speech.js';
 import { classifyMessageIntent, parseNluResponse } from './nlu.js';
-import { fetchVaccinationSessions } from './vaccination.js';
+import { sendText } from './whatsapp.js';
+import { runWorkflowPipeline } from './workflow.js';
+import { parseDataUri, downloadWhatsAppMedia } from './services.js';
+
+export { sendVoice };
 
 const graph = 'https://graph.facebook.com/v23.0';
 const pinPattern = /^[1-9][0-9]{5}$/;
@@ -23,17 +17,6 @@ const languages = { or: 'Odia', hi: 'Hindi', en: 'English' };
 
 export function indiaDate(now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
-}
-
-function indiaDateDDMMYYYY(now = new Date()) {
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric'
-  })
-    .format(now)
-    .replace(/\//g, '-');
 }
 
 function database() {
@@ -84,14 +67,6 @@ export async function saveNotice(notice, id) {
       .eq('state', notice.state).filter('pincode', notice.pincode ? 'eq' : 'is', notice.pincode)
     : table.insert(notice);
   return checked(query.select('id,revision').maybeSingle());
-}
-
-async function gemini(model, body, timeout = 25000) {
-  const { data } = await axios.post(
-    'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent',
-    body, { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY }, timeout }
-  );
-  return data?.candidates?.[0]?.content?.parts ?? [];
 }
 
 export function parseVoiceIntent(text) {
@@ -159,56 +134,8 @@ async function whatsapp(path, body) {
   return data;
 }
 
-export async function sendVoice(to, spoken, language = 'en') {
-  const cleanSpoken = buildSpokenSummary(spoken);
-  if (!cleanSpoken) return;
-  const langName = LANGUAGE_NAMES[language] || 'the same language as the text';
-  const parts = await gemini(process.env.GEMINI_TTS_MODEL || 'gemini-3.1-flash-tts-preview', {
-    contents: [{ parts: [{ text: `Read this text verbatim in ${langName}:\n${cleanSpoken}` }] }],
-    generationConfig: {
-      responseModalities: ['AUDIO'],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } }
-    }
-  }, 25000);
-  const audio = parts.find(part => part.inlineData?.data)?.inlineData;
-  if (!audio) throw new Error('No speech returned');
-  const ogg = await pcmToOpus(Buffer.from(audio.data, 'base64'));
-  const form = new FormData();
-  form.append('messaging_product', 'whatsapp');
-  form.append('file', new Blob([ogg], { type: 'audio/ogg' }), 'reply.ogg');
-  const media = await whatsapp('media', form);
-  await whatsapp('messages', { messaging_product: 'whatsapp', to, type: 'audio', audio: { id: media.id } });
-}
-
-async function deliverTextAndVoice(from, text, spoken, targetLang, sendAudioReply = true) {
-  await sendText(from, text);
-  if (!sendAudioReply || !spoken) return;
-  try {
-    await sendVoice(from, spoken, targetLang);
-  } catch {
-    console.warn('Voice reply unavailable; text reply sent.');
-  }
-}
-
-async function localizeFromEnglish(englishText, targetLang) {
-  if (!targetLang || targetLang === 'en') return englishText;
-  return translateText(englishText, 'en', targetLang);
-}
-
-async function formatHospitalsReply(hospitals, targetLang) {
-  const spokenEn = `Nearest hospitals: ${hospitals.slice(0, 3).map((h, i) => `${i + 1}. ${h.name}, ${h.distanceKm} km away`).join('. ')}.`;
-  const spoken = await localizeFromEnglish(spokenEn, targetLang);
-  const header = await localizeFromEnglish('🏥 Nearby Hospitals & Clinics:', targetLang);
-  const lines = hospitals.map((h, i) => `${i + 1}. *${h.name}* (${h.distanceKm} km)\n📍 ${h.address}\n🗺️ ${h.mapsUrl}`);
-  return {
-    spoken,
-    text: `${header}\n\n${lines.join('\n\n')}`
-  };
-}
-
 /**
- * Executes the unified NLU pipeline for both voice notes and onboarded text/image queries.
- * Always delivers text in the user's DB native_language (or detected voice language) plus voice audio.
+ * Compatibility adapter executing the LangGraph workflow pipeline for pre-resolved or voice intents.
  */
 export async function executeIntentPipeline({
   from,
@@ -219,180 +146,16 @@ export async function executeIntentPipeline({
   sendAudioReply = true,
   rawInputLabel = ''
 }) {
-  const intent = nluResult?.intent || 'unknown';
-  const lang = targetLang || user?.native_language || nluResult?.language || 'en';
-  const pincode = nluResult?.pincode || user?.pincode || '';
-
-  // 1. Local vaccination session lookup (Supabase health_notices -> CoWIN v5 fallback)
-  if (intent === 'vaccination_session') {
-    const session = pincode ? await findSession(pincode) : null;
-    if (session || !pincode || Object.hasOwn(languages, lang)) {
-      if (session) {
-        if (Object.hasOwn(languages, lang)) {
-          const reply = voiceReply({ language: lang, topic: 'session', pincode }, session);
-          await deliverTextAndVoice(from, reply.text, reply.spoken, lang, sendAudioReply);
-          return reply;
-        }
-        const msgEn = `Next confirmed vaccination session: ${session.event_date} at ${session.venue} (Pincode ${pincode}).`;
-        const msg = await localizeFromEnglish(msgEn, lang);
-        await deliverTextAndVoice(from, `${msg}\n${session.source_url || uwin}`, msg, lang, sendAudioReply);
-        return { text: msg, spoken: msg };
-      }
-
-      if (!pincode) {
-        const reply = Object.hasOwn(languages, lang)
-          ? voiceReply({ language: lang, topic: 'session', pincode: '' }, null)
-          : {
-              spoken: await localizeFromEnglish('Please share your six-digit pincode to look up a local vaccination session.', lang),
-              text: await localizeFromEnglish('Please share your six-digit pincode to look up a local vaccination session.', lang)
-            };
-        await deliverTextAndVoice(from, reply.text, reply.spoken, lang, sendAudioReply);
-        return reply;
-      }
-    }
-
-    // Check CoWIN v5 live sessions when no worker-published notice exists in health_notices
-    const cowin = await fetchVaccinationSessions(pincode, indiaDateDDMMYYYY()).catch(() => null);
-    if (cowin?.centers?.length) {
-      const top = cowin.centers.slice(0, 3);
-      const summaryEn = `Vaccination centers for pincode ${pincode} (${cowin.district}, ${cowin.state}): ` +
-        top.map((c, i) => `${i + 1}. ${c.name} (${c.timing})`).join('; ');
-      const spoken = await localizeFromEnglish(summaryEn, lang);
-      const listText = top.map((c, i) => `${i + 1}. *${c.name}*\n📍 ${c.address}\n🕒 ${c.timing}`).join('\n\n');
-      const header = await localizeFromEnglish(`💉 Vaccination Centers (${pincode})`, lang);
-      const fullText = `${header}\n\n${listText}\n\n${uwin}`;
-      await deliverTextAndVoice(from, fullText, spoken, lang, sendAudioReply);
-      return { text: fullText, spoken };
-    }
-
-    const reply = Object.hasOwn(languages, lang)
-      ? voiceReply({ language: lang, topic: 'session', pincode }, null)
-      : {
-          spoken: await localizeFromEnglish(`No confirmed vaccination session was found for pincode ${pincode}. Please check with your local ASHA worker.`, lang),
-          text: `${await localizeFromEnglish(`No confirmed vaccination session was found for pincode ${pincode}. Please check with your local ASHA worker.`, lang)}\n${uwin}`
-        };
-    await deliverTextAndVoice(from, reply.text, reply.spoken, lang, sendAudioReply);
-    return reply;
-  }
-
-  // 2. General national vaccination schedule
-  if (intent === 'vaccination_schedule') {
-    if (Object.hasOwn(languages, lang)) {
-      const reply = voiceReply({ language: lang, topic: 'schedule' }, null);
-      await deliverTextAndVoice(from, reply.text, reply.spoken, lang, sendAudioReply);
-      return reply;
-    }
-    const baseEn = 'Vaccination schedules depend on age. Please ask your local ASHA worker to review your child vaccination card.';
-    const spoken = await localizeFromEnglish(baseEn, lang);
-    const fullText = `${spoken}\n${schedule}\n${uwin}`;
-    await deliverTextAndVoice(from, fullText, spoken, lang, sendAudioReply);
-    return { text: fullText, spoken };
-  }
-
-  // 3. Nearby hospitals / clinics lookup
-  if (intent === 'nearby_hospitals') {
-    const hasCoords = Number.isFinite(Number(user?.latitude)) && Number.isFinite(Number(user?.longitude));
-    const hasArea = Boolean(nluResult?.locationQuery || pincode || user?.city || user?.district || user?.state);
-
-    if (!hasCoords && !hasArea) {
-      const promptMsg = await localizeFromEnglish(
-        'Please share your WhatsApp location or reply with your 6-digit pincode or city name so I can find nearby hospitals.',
-        lang
-      );
-      await deliverTextAndVoice(from, promptMsg, promptMsg, lang, sendAudioReply);
-      await sendLocationRequest(from, lang);
-      return { text: promptMsg, spoken: promptMsg };
-    }
-
-    const { hospitals } = await findNearbyHospitals({
-      latitude: user?.latitude,
-      longitude: user?.longitude,
-      pincode,
-      city: user?.city,
-      district: user?.district,
-      state: user?.state,
-      locationQuery: nluResult?.locationQuery
-    });
-
-    if (hospitals.length > 0) {
-      const reply = await formatHospitalsReply(hospitals, lang);
-      await deliverTextAndVoice(from, reply.text, reply.spoken, lang, sendAudioReply);
-      return reply;
-    }
-
-    const notFoundMsg = await localizeFromEnglish(
-      'I could not fetch nearby hospitals automatically for that location. Please call 108 for ambulance support or visit the nearest PHC or CHC.',
-      lang
-    );
-    await deliverTextAndVoice(from, notFoundMsg, notFoundMsg, lang, sendAudioReply);
-    return { text: notFoundMsg, spoken: notFoundMsg };
-  }
-
-  // 4. Emergency triage
-  if (intent === 'emergency') {
-    const urgentEn = 'This may be a medical emergency. Call 108 (Ambulance) or 112 immediately, or go to the nearest hospital right away.';
-    let spoken = Object.hasOwn(languages, lang) ? voiceReply({ language: lang, topic: 'urgent' }, null).spoken : await localizeFromEnglish(urgentEn, lang);
-    let text = Object.hasOwn(languages, lang) ? `${spoken}\n📞 108 / 112` : `${spoken}\n📞 108 / 112`;
-
-    const hasArea = Boolean(
-      (Number.isFinite(Number(user?.latitude)) && Number.isFinite(Number(user?.longitude))) ||
-      nluResult?.locationQuery || pincode || user?.city || user?.district || user?.state
-    );
-    if (hasArea) {
-      const { hospitals } = await findNearbyHospitals({
-        latitude: user?.latitude,
-        longitude: user?.longitude,
-        pincode,
-        city: user?.city,
-        district: user?.district,
-        state: user?.state,
-        locationQuery: nluResult?.locationQuery
-      });
-      if (hospitals.length > 0) {
-        const nearest = await formatHospitalsReply(hospitals.slice(0, 2), lang);
-        text = `${text}\n\n${nearest.text}`;
-        spoken = `${spoken} ${nearest.spoken}`;
-      }
-    }
-    await deliverTextAndVoice(from, text, spoken, lang, sendAudioReply);
-    return { text, spoken };
-  }
-
-  // 5. Greeting / help
-  if (intent === 'greeting') {
-    const greetEn = 'Namaste! Welcome to SwasthyaSathi. You can send a text or voice message to ask health questions, share prescription or rash photos, check vaccination schedules, or find nearby hospitals.';
-    const msg = await localizeFromEnglish(greetEn, lang);
-    await deliverTextAndVoice(from, msg, msg, lang, sendAudioReply);
-    return { text: msg, spoken: msg };
-  }
-
-  // 6. Unknown / unintelligible
-  if (intent === 'unknown') {
-    if (Object.hasOwn(languages, lang)) {
-      const reply = voiceReply({ language: lang, topic: 'unknown' }, null);
-      await deliverTextAndVoice(from, reply.text, reply.spoken, lang, sendAudioReply);
-      return reply;
-    }
-    const unk = await localizeFromEnglish(
-      'I could not clearly understand that. Please ask a health question, vaccination query, or say "hospitals near me".',
-      lang
-    );
-    await deliverTextAndVoice(from, unk, unk, lang, sendAudioReply);
-    return { text: unk, spoken: unk };
-  }
-
-  // 7. Medical query -> Gemini Clinical Analysis -> User's DB native_language -> Text + Voice
-  const englishQuery = nluResult?.query || (rawInputLabel ? await translateText(rawInputLabel, lang, 'en') : 'General health guidance');
-  const englishAnalysis = await getGeminiAnalysis(englishQuery, user || {}, imageBase64);
-  const localizedAnalysis = lang === 'en' ? englishAnalysis : await translateText(englishAnalysis, 'en', lang);
-  const spokenSummary = buildSpokenSummary(localizedAnalysis);
-
-  await deliverTextAndVoice(from, localizedAnalysis, spokenSummary, lang, sendAudioReply);
-
-  if (user?.id && user?.consent !== false) {
-    await saveChatLog(user.id, rawInputLabel || englishQuery, localizedAnalysis);
-  }
-  return { text: localizedAnalysis, spoken: spokenSummary };
+  return runWorkflowPipeline({
+    from,
+    user,
+    nluResult,
+    targetLang,
+    imageBase64,
+    hasImage: Boolean(imageBase64),
+    sendAudioReply,
+    rawInputLabel
+  });
 }
 
 export function matchesNotice(user, notice) {
@@ -455,7 +218,6 @@ export async function sendHealthNotices(kind) {
         });
       } catch (error) {
         failed += 1;
-        // Retry explicit rejections. An ambiguous network failure needs operator reconciliation.
         if (error.response?.status && error.response.status < 500) {
           await checked(db.from('health_notice_deliveries').delete().match(delivery));
         }
@@ -509,9 +271,10 @@ export async function processPublicHealthMessage(message, allowPilot = true) {
     const nluResult = await classifyMessageIntent({ audioDataUri: media, defaultLanguage: defaultLang });
     const targetLang = user?.native_language || nluResult.language || 'or';
 
-    await executeIntentPipeline({
+    await runWorkflowPipeline({
       from: message.from,
       user,
+      audioDataUri: media,
       nluResult,
       targetLang,
       sendAudioReply: true,

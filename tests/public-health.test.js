@@ -48,11 +48,11 @@ test('outputs an actual Ogg Opus stream from PCM', async () => {
 test('worker routes and first-time voice webhook use the public entry points', async t => {
   const oldEnv = { ...process.env };
   Object.assign(process.env, { HEALTH_WORKER_KEY: 'test-key', WHATSAPP_TOKEN: 'mock',
-    PHONE_NUMBER_ID: '1234', GEMINI_API_KEY: 'mock', WHATSAPP_APP_SECRET: '' });
+    PHONE_NUMBER_ID: '1234', GEMINI_API_KEY: 'mock', WHATSAPP_APP_SECRET: '', ASHA_PORTAL_ENABLED: 'false' });
   delete process.env.META_APP_SECRET;
   t.after(() => {
     for (const key of ['HEALTH_WORKER_KEY', 'WHATSAPP_TOKEN', 'PHONE_NUMBER_ID',
-      'GEMINI_API_KEY', 'WHATSAPP_APP_SECRET', 'META_APP_SECRET']) {
+      'GEMINI_API_KEY', 'WHATSAPP_APP_SECRET', 'META_APP_SECRET', 'ASHA_PORTAL_ENABLED']) {
       if (oldEnv[key] === undefined) delete process.env[key];
       else process.env[key] = oldEnv[key];
     }

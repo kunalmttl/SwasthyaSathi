@@ -40,7 +40,9 @@ The result: a **proactive, multilingual, AI-powered health assistant** that tran
 ## ✨ Key Features
 
 - **🗣️ Multilingual Onboarding:** Interactive registration across 9 built-in prompt languages (`en`, `hi`, `bn`, `te`, `ta`, `gu`, `mr`, `pa`, `ur`) and a 22-language selector list with Google Translate + Gemini/MyMemory fallbacks.
-- **🧠 Unified NLU & Context Routing (`nlu.js`, `chat.js`, `public-health.js`):** Classifies both WhatsApp voice notes and text queries into `medical_query`, `vaccination_session`, `vaccination_schedule`, `nearby_hospitals`, `emergency`, `greeting`, or `unknown`—separating onboarding from unified intent execution and `reset profile` commands.
+- **🧠 Hybrid NLU & LangGraph Workflow Engine (`nlu.js`, `workflow.js`, `chat.js`):** Two-stage intent classification (fast deterministic rules + confidence-gated multimodal Gemini classifier + heuristic fallback) connected to a **`@langchain/langgraph` `StateGraph`** covering 10 intents (`medical_query`, `prescription_analysis`, `nearby_hospitals`, `vaccination_session`, `vaccination_schedule`, `emergency`, `onboarding_settings`, `asha_handoff`, `greeting`, `unknown`) with guided menus and zero dead ends.
+- **💊 Prescription & Medical Report Analysis (`services.js`, `workflow.js`):** Dedicated vision prompt (`getPrescriptionAnalysis`) extracts legible medicines, dosages, purpose, precautions, and doctor verification questions from uploaded prescription/lab report images—or prompts seamlessly for a photo if requested by text or voice.
+- **⚙️ In-Chat Settings & Onboarding Menus (`whatsapp.js`, `onboarding.js`, `chat.js`):** Interactive WhatsApp Main Menu and Settings Menu let users switch languages (`change language to Hindi`), update GPS location/pincode, toggle health alerts, edit full profile, or erase data anytime without getting stuck mid-flow.
 - **🎙️ Voice-First & Dual Text + Voice Output (`speech.js`, `public-health.js`):** Understands multilingual voice notes via Gemini audio NLU and replies with **both** localized text in the user's database `native_language` (or detected spoken language) **and** a synthesized Ogg Opus voice message (`gemini-3.1-flash-tts-preview` + FFmpeg).
 - **🏥 Nearby Hospital & Vaccination Lookup (`services.js`, `vaccination.js`):** Finds nearby hospitals ranked by distance via OpenStreetMap Nominatim (or prompts for location if unknown) and checks worker-published vaccination sessions (`health_notices`) with CoWIN `v5` fallback.
 - **🩺 Medical & Vision AI:** Powered by **Google Gemini (`gemini-3.5-flash-lite`)**, accepting text and WhatsApp images (captioned or follow-up descriptions) for structured health analysis.
@@ -61,7 +63,7 @@ This project is built as a **modular Node.js application**, designed for scalabi
 | :--- | :--- |
 | **Framework** | **Node.js** with **Express.js** |
 | **Database** | **Supabase (PostgreSQL)** |
-| **AI & NLP** | **Google Gemini API (`gemini-3.5-flash-lite`)**, **Google Translate / MyMemory fallback** |
+| **AI, Workflows & NLU** | **LangGraph (`@langchain/langgraph`)**, **Google Gemini API (`gemini-3.5-flash-lite`)**, **Google Translate / MyMemory fallback** |
 | **Image Handling** | WhatsApp Media API (`v23.0`) + Gemini Vision (`inlineData`) |
 | **Geocoding** | OpenCage API + OpenStreetMap Nominatim fallback |
 | **Automation** | Vercel Cron Jobs (`/api/cron/*`) & standalone Node.js scripts |
@@ -96,9 +98,9 @@ Below are key screens and scenarios you can capture for your README or presentat
 - Users communicate via WhatsApp.
 - Messages (text, image, or location) are received through **WhatsApp Cloud API**.
 
-**2️⃣ Onboarding & Unified NLU Router**
-- Finite state machine in `onboarding.js` collects language, demographics, location, chronic conditions, and explicit consent.
-- Unified NLU in `nlu.js` classifies both voice notes and onboarded text/image queries before routing through `executeIntentPipeline` (`public-health.js`) for clinical triage, vaccination sessions/schedules, nearby hospitals, or emergency guidance.
+**2️⃣ Onboarding & Hybrid NLU Router (`nlu.js`, `workflow.js`)**
+- Finite state machine in `onboarding.js` collects language, demographics, location, chronic conditions, and explicit consent, with safety/settings escape hatches.
+- Two-stage hybrid NLU classifies voice notes, text, and images before routing through the `@langchain/langgraph` `StateGraph` (`workflow.js`) across clinical queries, prescription scans, hospital lookups, vaccination sessions/schedules, ASHA handoff, interactive Settings/Main menus, or fallback guidance.
 
 **3️⃣ AI Analyzer & Dual Text + Voice Output**
 - Uses **Google Gemini API (`gemini-3.5-flash-lite`)** for NLU classification and multimodal clinical triage reasoning (text + Base64 `inlineData` images).
@@ -126,9 +128,14 @@ Below are key screens and scenarios you can capture for your README or presentat
 SwasthyaSathi/
 │
 ├── index.js               # Main Express server, webhooks, /health, /privacy, /terms, /health-worker & cron routes
-├── nlu.js                 # Unified Gemini NLU intent classifier & slot extractor (voice & text)
-├── public-health.js       # Unified intent execution pipeline, voice replies & opt-in alert dispatching
-├── speech.js              # PCM-to-Ogg-Opus converter (@ffmpeg-installer/ffmpeg)
+├── nlu.js                 # Hybrid two-stage NLU (deterministic rules + Gemini multimodal + fallback)
+├── workflow.js            # @langchain/langgraph StateGraph zero-dead-end intent execution pipeline
+├── whatsapp.js            # WhatsApp Cloud API senders, translations, Main Menu & Settings Menu
+├── public-health.js       # Pilot webhook adapter, local notice API logic & opt-in alert dispatching
+├── speech.js              # PCM-to-Ogg-Opus converter & Gemini TTS voice uploader
+├── asha.js                # ASHA worker queue router & portal endpoints
+├── asha.html              # Mobile-friendly English/Odia ASHA worker inbox UI (/asha)
+├── asha-client.js         # ASHA worker inbox browser client
 ├── worker.html            # Local health worker notice publisher UI
 ├── chat.js                # WhatsApp message, image, location & interactive alert handling
 ├── onboarding.js          # Multilingual user registration state machine & WhatsApp UI builders
@@ -137,7 +144,10 @@ SwasthyaSathi/
 ├── services.js            # Gemini AI, translation fallbacks, geocoding, hospital search & WhatsApp media fetch
 ├── db.js                  # Active Supabase client, health check & CRUD helpers
 ├── schema.sql             # Base PostgreSQL schema with partial indexes & RLS policies
-├── migrations/001_public_health.sql # Public-health pilot tables & opt-in columns
+├── migrations/
+│   ├── 001_public_health.sql # Public-health pilot tables & opt-in columns
+│   └── 002_asha_portal.sql   # ASHA worker tables, RLS & transactional RPCs
+├── ASHA_PORTAL.md         # ASHA worker portal setup & verification guide
 ├── PUBLIC_HEALTH_PILOT.md # Pilot deployment, pricing & verification guide
 ├── vercel.json            # Vercel Express bundling, ffmpeg includeFiles & daily Cron configuration
 ├── .env.example           # Environment variable template
