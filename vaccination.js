@@ -1,38 +1,35 @@
-import "dotenv/config";
-import { createClient } from "@supabase/supabase-js";
-import fetch from "node-fetch";
-// Import our new WhatsApp message sender
-import { sendVaccinationList } from "./onboarding.js";
+import 'dotenv/config';
+import { pathToFileURL } from 'node:url';
+import fetch from 'node-fetch';
+import { getSupabaseClient } from './db.js';
+import { sendVaccinationList } from './onboarding.js';
 
-// --- Configuration and Supabase Client ---
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY;
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const VACCINATION_API_TEMPLATE =
+  'https://cdn-api.co-vin.in/api/v5/appointment/sessions/public/calendarByPin?pincode={pincode}&date={date}';
 
-const VACCINATION_API_TEMPLATE = "https://cdn-api.co-vin.in/api/v5/appointment/sessions/public/calendarByPin?pincode={pincode}&date={date}";
-
-/**
- * A helper function to pause execution. Crucial for not getting blocked by WhatsApp.
- * @param {number} ms - Milliseconds to wait.
- */
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 /**
  * Fetches all users who have a pincode and groups them by that pincode.
- * @returns {Promise<Map<string, object[]>>} A Map where keys are pincodes and values are arrays of user objects.
+ * @returns {Promise<Map<string, object[]>>}
  */
-async function getUsersGroupedByPincode() {
-  const { data, error } = await supabase
-    .from("users")
-    .select("phone_number, pincode")
-    .not("pincode", "is", null); // Only fetch users who have a pincode
-
-  if (error) {
-    console.error("Error fetching user data:", error.message);
+export async function getUsersGroupedByPincode() {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    console.error('Supabase client not configured.');
     return new Map();
   }
 
-  // Group users by their pincode
+  const { data, error } = await supabase
+    .from('users')
+    .select('phone_number, pincode')
+    .not('pincode', 'is', null);
+
+  if (error) {
+    console.error('Error fetching user data:', error.message);
+    return new Map();
+  }
+
   const usersByPincode = new Map();
   for (const user of data) {
     if (!usersByPincode.has(user.pincode)) {
@@ -44,14 +41,16 @@ async function getUsersGroupedByPincode() {
 }
 
 /**
- * Fetches vaccination session data for a given pincode and date.
- * (This function is the same as before, just kept for modularity)
+ * Fetches vaccination session data for a given pincode and date from CoWIN v5 API.
  * @param {string} pincode - The 6-digit pincode.
  * @param {string} date - The date in DD-MM-YYYY format.
- * @returns {Promise<object|null>} A structured object with session data or null.
+ * @returns {Promise<object|null>}
  */
-async function fetchVaccinationSessions(pincode, date) {
-  const apiUrl = VACCINATION_API_TEMPLATE.replace("{pincode}", pincode).replace("{date}", date);
+export async function fetchVaccinationSessions(pincode, date) {
+  const apiUrl = VACCINATION_API_TEMPLATE.replace('{pincode}', encodeURIComponent(pincode)).replace(
+    '{date}',
+    encodeURIComponent(date)
+  );
   try {
     const response = await fetch(apiUrl, { headers: { 'User-Agent': 'SwasthyaSathiApp/1.0' } });
     if (!response.ok) throw new Error(`API responded with status ${response.status}`);
@@ -67,8 +66,8 @@ async function fetchVaccinationSessions(pincode, date) {
         name: center.name,
         address: center.address,
         timing: `${center.from} - ${center.to}`,
-        purpose: center.sessions[0]?.uip_session_category || "General Vaccination",
-      })),
+        purpose: center.sessions?.[0]?.uip_session_category || 'General Vaccination'
+      }))
     };
   } catch (err) {
     console.error(`Request failed for pincode ${pincode}:`, err.message);
@@ -78,33 +77,34 @@ async function fetchVaccinationSessions(pincode, date) {
 
 /**
  * Main function to run the entire vaccination alert process.
+ * @returns {Promise<{ok: boolean, date: string, pincodesChecked: number, notificationsSent: number}>}
  */
-async function sendVaccinationAlerts() {
-  console.log("Starting vaccination alert process...");
+export async function sendVaccinationAlerts() {
+  console.log('Starting vaccination alert process...');
+  let notificationsSent = 0;
 
-  const date = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-');
+  const date = new Date()
+    .toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' })
+    .replace(/\//g, '-');
   console.log(`Checking for drives on date: ${date}`);
 
   const usersByPincode = await getUsersGroupedByPincode();
   if (usersByPincode.size === 0) {
-    console.log("No users with pincodes found. Exiting.");
-    return;
+    console.log('No users with pincodes found. Exiting.');
+    return { ok: true, date, pincodesChecked: 0, notificationsSent: 0 };
   }
 
   console.log(`Found users in ${usersByPincode.size} unique pincode(s).`);
 
-  // Loop through each pincode that has users
   for (const [pincode, users] of usersByPincode.entries()) {
     console.log(`\n--- Checking pincode: ${pincode} (for ${users.length} user(s))`);
-    
     const sessionData = await fetchVaccinationSessions(pincode, date);
 
     if (sessionData) {
       console.log(`  Found ${sessionData.centers.length} centers. Preparing to notify users.`);
-      // If we found drives, notify every user in that pincode
       for (const user of users) {
-        await sendVaccinationList(user.phone_number, sessionData);
-        // IMPORTANT: Wait 1 second between sending messages to avoid being rate-limited or blocked!
+        const res = await sendVaccinationList(user.phone_number, sessionData);
+        if (res) notificationsSent += 1;
         await delay(1000);
       }
     } else {
@@ -112,8 +112,11 @@ async function sendVaccinationAlerts() {
     }
   }
 
-  console.log("\nVaccination alert process finished.");
+  console.log('\nVaccination alert process finished.');
+  return { ok: true, date, pincodesChecked: usersByPincode.size, notificationsSent };
 }
 
-// --- Execute the Script ---
-sendVaccinationAlerts();
+// Execute only when run directly from CLI
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  sendVaccinationAlerts();
+}

@@ -1,11 +1,20 @@
-import axios from 'axios'
-import { getUserByPhone, createUserForOnboarding, updateUserByPhone, saveChatLog } from './db.js'
+import 'dotenv/config';
+import axios from 'axios';
+import { getUserByPhone, createUserForOnboarding, updateUserByPhone } from './db.js';
 import { processChatMessage } from './chat.js';
 import { getAddressFromCoords } from './services.js';
 
-const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID
-const GRAPH_BASE = `https://graph.facebook.com/v23.0/${PHONE_NUMBER_ID}/messages`
+const GRAPH_VERSION = 'v23.0';
+
+function getWhatsAppConfig() {
+  const token = process.env.WHATSAPP_TOKEN?.trim();
+  const phoneNumberId = process.env.PHONE_NUMBER_ID?.trim();
+  return {
+    token,
+    phoneNumberId,
+    graphBase: phoneNumberId ? `https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages` : null
+  };
+}
 
 // ===================================================================
 // MULTI-LANGUAGE TRANSLATION SYSTEM
@@ -38,7 +47,8 @@ const translations =
     gotIt: "Got it — please type or choose an option.",
     nextStep: "Thanks. Proceeding to the next step.",
     selectionReceived: "Selection received.",
-    imageDescriptionPrompt: "Thanks for the picture. Please describe your symptoms or questions related to this picture for better analysis."
+    imageDescriptionPrompt: "Thanks for the picture. Please describe your symptoms or questions related to this picture for better analysis.",
+    analyzingPrompt: "Thank you for your query. I am analyzing it now, please wait a moment..."
   },
   hi: {
     welcome: "SwasthyaSathi में आपका स्वागत है! आप कैसे शुरुआत करना चाहते हैं?",
@@ -65,7 +75,9 @@ const translations =
     messageNotSupported: "ऑनबोर्डिंग के लिए संदेश प्रकार समर्थित नहीं है। कृपया टेक्स्ट के साथ उत्तर दें।",
     gotIt: "समझ गया — कृपया टाइप करें या कोई विकल्प चुनें।",
     nextStep: "धन्यवाद। अगले चरण पर जा रहे हैं।",
-    selectionReceived: "चयन प्राप्त हुआ।"
+    selectionReceived: "चयन प्राप्त हुआ।",
+    imageDescriptionPrompt: "तस्वीर भेजने के लिए धन्यवाद। बेहतर विश्लेषण के लिए कृपया इस तस्वीर से जुड़े अपने लक्षण या प्रश्न बताएं।",
+    analyzingPrompt: "आपके प्रश्न के लिए धन्यवाद। मैं अभी इसका विश्लेषण कर रहा हूँ, कृपया थोड़ी प्रतीक्षा करें..."
   },
   bn: {
     welcome: "SwasthyaSathi-তে আপনাকে স্বাগতম! আপনি কীভাবে শুরু করতে চান?",
@@ -92,7 +104,9 @@ const translations =
     messageNotSupported: "অনবোর্ডিংয়ের জন্য বার্তার ধরন সমর্থিত নয়। দয়া করে টেক্সট দিয়ে উত্তর দিন।",
     gotIt: "বুঝেছি — দয়া করে টাইপ করুন বা একটি অপশন বেছে নিন।",
     nextStep: "ধন্যবাদ। পরবর্তী ধাপে এগিয়ে যাচ্ছি।",
-    selectionReceived: "নির্বাচন পেয়েছি।"
+    selectionReceived: "নির্বাচন পেয়েছি।",
+    imageDescriptionPrompt: "ছবিটি পাঠানোর জন্য ধন্যবাদ। আরও ভালো বিশ্লেষণের জন্য অনুগ্রহ করে এই ছবি সম্পর্কিত আপনার লক্ষণ বা প্রশ্ন লিখুন।",
+    analyzingPrompt: "আপনার প্রশ্নের জন্য ধন্যবাদ। আমি এখন এটি বিশ্লেষণ করছি, অনুগ্রহ করে একটু অপেক্ষা করুন..."
   },
   te: {
     welcome: "SwasthyaSathi కు స్వాగతం! మీరు ఎలా ప్రారంభించాలని అనుకుంటున్নారు?",
@@ -109,7 +123,7 @@ const translations =
     locationPrompt: "సమీప టీకా కేంద్రాలను కనుగొనడానికి, దయచేసి మీ ప్రస్తుత స్థానాన్ని పంచుకోండి.\n\nమీ స్థానాన్ని పంపడానికి కింది బటన్‌పై ట్యాప్ చేయండి.",
     conditionsPrompt: "ఏదైనా దీర్ఘకాలిక వ్యాధులు? (ఉదా, మధుమేహం, అధిక రక్తపోటు). ఏవీ లేకపోతే \"ఏవీ లేవు\" అని సమాధానం ఇవ్వండి.",
     consentPrompt: "వ్యక్తిగత సలహా కోసం మీ ఆరోగ్య డేటాను సురక్షితంగా నిల్వ చేయడానికి మీరు సమ్మతిస్తారా?",
-    agree: "నేను అంగీకరిస్తున్నాను",
+    agree: "అంగీకరిస్తున్నాను",
     disagree: "నేను అంగీకరించను",
     setupComplete: "ధన్యవాదాలు — సెటప్ పూర్తయింది. మీరు ఎప్పుడైనా ఆరోగ్య ప్రశ్నలు అడగవచ్చు.",
     noConsent: "అర్థమైంది. మీ వ్యక్తిగత డేటా భద్రపరచబడదు. మీరు ఇప్పటికీ సాధారణ ప్రశ్నలు అడగవచ్చు.",
@@ -119,7 +133,9 @@ const translations =
     messageNotSupported: "ఆన్‌బోర్డింగ్ కోసం సందేశ రకం మద్దతు లేదు. దయచేసి టెక్స్ట్‌తో సమాధానం ఇవ్వండి.",
     gotIt: "అర్థమైంది — దయచేసి టైప్ చేయండి లేదా ఎంపిక ఎంచుకోండి.",
     nextStep: "ధన్యవాదాలు. తదుపరి దశకు వెళుతున్నాను.",
-    selectionReceived: "ఎంపిక అందుకున్నాను."
+    selectionReceived: "ఎంపిక అందుకున్నాను.",
+    imageDescriptionPrompt: "చిత్రాన్ని పంపినందుకు ధన్యవాదాలు. మెరుగైన విశ్లేషణ కోసం దయచేసి దీనికి సంబంధించిన మీ లక్షణాలు లేదా ప్రశ్నలను వివరించండి.",
+    analyzingPrompt: "మీ ప్రశ్నకు ధన్యవాదాలు. నేను ఇప్పుడు దానిని విశ్లేషిస్తున్నాను, దయచేసి కొద్దిసేపు వేచి ఉండండి..."
   },
   ta: {
     welcome: "SwasthyaSathi க்கு வரவேற்கிறோம்! நீங்கள் எப்படி தொடங்க விரும்புகிறீர்கள்?",
@@ -136,8 +152,8 @@ const translations =
     locationPrompt: "அருகிலுள்ள தடுப்பூசி மையங்களைக் கண்டறிய, தயவுசெய்து உங்கள் தற்போதைய இருப்பிடத்தைப் பகிரவும்.\n\nஉங்கள் இருப்பிடத்தை அனுப்ப கீழே உள்ள பொத்தானைத் தட்டவும்.",
     conditionsPrompt: "ஏதேனும் நாள்பட்ட நோய்கள்? (உதா, நீரிழிவு, உயர் இரத்த அழுத்தம்). எதுவும் இல்லையென்றால் \"எதுவும் இல்லை\" என்று பதிலளிக்கவும்.",
     consentPrompt: "தனிப்பயனாக்கப்பட்ட ஆலோசனைக்காக உங்கள் சுகாதார தரவை பாதுகாப்பாக சேமிக்க ஒப்புக்கொள்கிறீர்களா?",
-    agree: "நான் ஒப்புக்கொள்கிறேன்",
-    disagree: "நான் ஒப்புக்கொள்ளவில்லை",
+    agree: "ஒப்புக்கொள்கிறேன்",
+    disagree: "ஒப்புக்கொள்ளவில்லை",
     setupComplete: "நன்றி — அமைப்பு முடிந்தது. நீங்கள் எப்போது வேண்டுமானாலும் சுகாதார கேள்விகள் கேட்கலாம்.",
     noConsent: "புரிந்தது. உங்கள் தனிப்பட்ட தரவு சேமிக்கப்படாது. நீங்கள் இன்னும் பொதுவான கேள்விகள் கேட்கலாம்.",
     skipSetup: "நீங்கள் இப்போது உங்கள் சுகாதார கேள்வியைக் கேட்கலாம். (குறிப்பு: அறிகுறிகள் & கால அளவு சேர்க்கவும்)",
@@ -146,7 +162,9 @@ const translations =
     messageNotSupported: "ஆன்போர்டிங்கிற்கு செய்தி வகை ஆதரிக்கப்படவில்லை. தயவுசெய்து உரையுடன் பதிலளிக்கவும்.",
     gotIt: "புரிந்தது — தயவுசெய்து டைப் செய்யுங்கள் அல்லது ஒரு விருப்பத்தைத் தேர்ந்தெடுக்கவும்.",
     nextStep: "நன்றி. அடுத்த படிக்குச் செல்கிறோம்.",
-    selectionReceived: "தேர்வு பெறப்பட்டது."
+    selectionReceived: "தேர்வு பெறப்பட்டது.",
+    imageDescriptionPrompt: "படத்தை அனுப்பியதற்கு நன்றி. சிறந்த பகுப்பாய்விற்கு, இந்தப் படம் தொடர்பான உங்கள் அறிகுறிகள் அல்லது கேள்விகளை விவரிக்கவும்.",
+    analyzingPrompt: "உங்கள் கேள்விக்கு நன்றி. நான் இப்போது அதை ஆய்வு செய்கிறேன், சிறிது நேரம் காத்திருக்கவும்..."
   },
   gu: {
     welcome: "SwasthyaSathi માં આપનું સ્વાગત છે! તમે કેવી રીતે શરૂ કરવા માંગો છો?",
@@ -173,7 +191,9 @@ const translations =
     messageNotSupported: "ઓનબોર્ડિંગ માટે સંદેશ પ્રકાર સપોર્ટેડ નથી. કૃપા કરીને ટેક્સ્ટ સાથે જવાબ આપો.",
     gotIt: "સમજાયું — કૃપા કરીને ટાઇપ કરો અથવા વિકલ્પ પસંદ કરો.",
     nextStep: "આભાર. આગલા પગલા પર જઈ રહ્યા છીએ.",
-    selectionReceived: "પસંદગી મળી."
+    selectionReceived: "પસંદગી મળી.",
+    imageDescriptionPrompt: "ફોટો મોકલવા બદલ આભાર. વધુ સારા વિશ્લેષણ માટે કૃપા કરીને આ ફોટા સંબંધિત તમારા લક્ષણો અથવા પ્રશ્ન જણાવો.",
+    analyzingPrompt: "તમારા પ્રશ્ન બદલ આભાર. હું હમણાં તેનું વિશ્લેષણ કરી રહ્યો છું, કૃપા કરીને થોડી રાહ જુઓ..."
   },
   mr: {
     welcome: "SwasthyaSathi मध्ये आपले स्वागत आहे! आपण कसे सुरुवात करू इच्छिता?",
@@ -200,7 +220,9 @@ const translations =
     messageNotSupported: "ऑनबोर्डिंगसाठी संदेश प्रकार समर्थित नाही. कृपया मजकूरासह उत्तर द्या.",
     gotIt: "समजले — कृपया टाइप करा किंवा पर्याय निवडा.",
     nextStep: "धन्यवाद. पुढील पायरीकडे जात आहोत.",
-    selectionReceived: "निवड मिळाली."
+    selectionReceived: "निवड मिळाली.",
+    imageDescriptionPrompt: "फोटो पाठवल्याबद्दल धन्यवाद. अधिक चांगल्या विश्लेषणासाठी कृपया या फोटोशी संबंधित तुमची लक्षणे किंवा प्रश्न लिहा.",
+    analyzingPrompt: "तुमच्या प्रश्नाबद्दल धन्यवाद. मी आता त्याचे विश्लेषण करत आहे, कृपया थोडा वेळ प्रतीक्षा करा..."
   },
   pa: {
     welcome: "SwasthyaSathi ਵਿੱਚ ਤੁਹਾਡਾ ਸਵਾਗਤ ਹੈ! ਤੁਸੀਂ ਕਿਵੇਂ ਸ਼ੁਰੂਆਤ ਕਰਨਾ ਚਾਹੁੰਦੇ ਹੋ?",
@@ -227,7 +249,9 @@ const translations =
     messageNotSupported: "ਔਨਬੋਰਡਿੰਗ ਲਈ ਮੈਸੇਜ ਕਿਸਮ ਸਹਾਇਤਾ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਟੈਕਸਟ ਨਾਲ ਜਵਾਬ ਦਿਓ।",
     gotIt: "ਸਮਝ ਗਿਆ — ਕਿਰਪਾ ਕਰਕੇ ਟਾਈਪ ਕਰੋ ਜਾਂ ਇੱਕ ਵਿਕਲਪ ਚੁਣੋ।",
     nextStep: "ਧੰਨਵਾਦ। ਅਗਲੇ ਕਦਮ ਵੱਲ ਜਾ ਰਹੇ ਹਾਂ।",
-    selectionReceived: "ਚੋਣ ਮਿਲੀ।"
+    selectionReceived: "ਚੋਣ ਮਿਲੀ।",
+    imageDescriptionPrompt: "ਤਸਵੀਰ ਭੇਜਣ ਲਈ ਧੰਨਵਾਦ। ਬਿਹਤਰ ਵਿਸ਼ਲੇਸ਼ਣ ਲਈ ਕਿਰਪਾ ਕਰਕੇ ਇਸ ਤਸਵੀਰ ਨਾਲ ਸਬੰਧਤ ਆਪਣੇ ਲੱਛਣ ਜਾਂ ਸਵਾਲ ਦੱਸੋ।",
+    analyzingPrompt: "ਤੁਹਾਡੇ ਸਵਾਲ ਲਈ ਧੰਨਵਾਦ। ਮੈਂ ਹੁਣ ਇਸ ਦਾ ਵਿਸ਼ਲੇਸ਼ਣ ਕਰ ਰਿਹਾ ਹਾਂ, ਕਿਰਪਾ ਕਰਕੇ ਥੋੜ੍ਹਾ ਇੰਤਜ਼ਾਰ ਕਰੋ..."
   },
   ur: {
     welcome: "SwasthyaSathi میں آپ کا خوش آمدید! آپ کیسے شروعات کرنا چاہتے ہیں؟",
@@ -254,41 +278,80 @@ const translations =
     messageNotSupported: "آن بورڈنگ کے لیے پیغام کی قسم تعاون یافتہ نہیں ہے۔ براہ کرم ٹیکسٹ کے ساتھ جواب دیں۔",
     gotIt: "سمجھ گیا — براہ کرم ٹائپ کریں یا ایک آپشن منتخب کریں۔",
     nextStep: "شکریہ۔ اگلے قدم کی طرف بڑھ رہے ہیں۔",
-    selectionReceived: "انتخاب موصول ہوا۔"
+    selectionReceived: "انتخاب موصول ہوا۔",
+    imageDescriptionPrompt: "تصویر بھیجنے کا شکریہ۔ بہتر تجزیے کے لیے براہ کرم اس تصویر سے متعلق اپنی علامات یا سوال بیان کریں۔",
+    analyzingPrompt: "آپ کے سوال کا شکریہ۔ میں اب اس کا تجزیہ کر رہا ہوں، براہ کرم تھوڑا انتظار کریں..."
   }
 };
 
-function getTranslatedText(languageCode, key, fallback = 'en') {
-  const lang = languageCode || fallback;
+export { translations };
+
+export function getTranslatedText(languageCode, key, fallback = 'en') {
+  const lang = languageCode || 'en';
   if (translations[lang] && translations[lang][key]) {
     return translations[lang][key];
   }
-  return translations[fallback][key] || key;
+  if (translations[fallback] && translations[fallback][key]) {
+    return translations[fallback][key];
+  }
+  if (translations.en && translations.en[key]) {
+    return translations.en[key];
+  }
+  return typeof fallback === 'string' && !(fallback in translations) ? fallback : key;
 }
 
 // ===================================================================
 // WHATSAPP MESSAGE SENDING FUNCTIONS
 // ===================================================================
 
-function headers() {
-  return {
-    Authorization: `Bearer ${WHATSAPP_TOKEN}`,
-    'Content-Type': 'application/json'
+async function postWhatsAppMessage(payload, contextLabel) {
+  const { token, graphBase } = getWhatsAppConfig();
+  if (!token || !graphBase) {
+    console.error(`${contextLabel} error: WHATSAPP_TOKEN or PHONE_NUMBER_ID is not configured`);
+    return null;
+  }
+  try {
+    const r = await axios.post(graphBase, payload, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 15000
+    });
+    return r.data;
+  } catch (e) {
+    console.error(`${contextLabel} error`, e?.response?.data || e.message);
+    return null;
   }
 }
 
 export async function sendText(to, text) {
-  const payload = {
-    messaging_product: 'whatsapp',
-    to,
-    text: { body: text }
+  const safeText = typeof text === 'string' ? text : String(text || '');
+  const MAX_LEN = 4000;
+  if (safeText.length <= MAX_LEN) {
+    return postWhatsAppMessage(
+      {
+        messaging_product: 'whatsapp',
+        to,
+        text: { body: safeText }
+      },
+      'sendText'
+    );
   }
-  try {
-    const r = await axios.post(GRAPH_BASE, payload, { headers: headers() })
-    return r.data
-  } catch (e) {
-    console.error('sendText error', e?.response?.data || e.message)
+
+  // Split oversized replies into WhatsApp-safe chunks
+  let lastResult = null;
+  for (let i = 0; i < safeText.length; i += MAX_LEN) {
+    lastResult = await postWhatsAppMessage(
+      {
+        messaging_product: 'whatsapp',
+        to,
+        text: { body: safeText.slice(i, i + MAX_LEN) }
+      },
+      'sendText'
+    );
   }
+  return lastResult;
 }
 
 // --- Onboarding Messages ---
@@ -311,8 +374,8 @@ export async function sendStartButtons(to) {
     }
   }
   try {
-    return await axios.post(GRAPH_BASE, payload, { headers: headers() })
-  } catch (e) { console.error('sendStartButtons error', e?.response?.data || e.message) }
+    return await postWhatsAppMessage(payload, 'sendStartButtons');
+  } catch (e) { console.error('sendStartButtons error', e?.message); }
 }
 
 export async function sendLanguageListPage1(to) {
@@ -344,9 +407,7 @@ export async function sendLanguageListPage1(to) {
       }
     }
   };
-  try {
-    return await axios.post(GRAPH_BASE, payload, { headers: headers() });
-  } catch (e) { console.error('sendLanguageListPage1 error', e?.response?.data || e.message); }
+  return postWhatsAppMessage(payload, 'sendLanguageListPage1');
 }
 
 export async function sendLanguageListPage2(to) {
@@ -378,9 +439,7 @@ export async function sendLanguageListPage2(to) {
       }
     }
   };
-  try {
-    return await axios.post(GRAPH_BASE, payload, { headers: headers() });
-  } catch (e) { console.error('sendLanguageListPage2 error', e?.response?.data || e.message); }
+  return postWhatsAppMessage(payload, 'sendLanguageListPage2');
 }
 
 export async function sendLanguageListPage3(to) {
@@ -407,9 +466,7 @@ export async function sendLanguageListPage3(to) {
             }
         }
     };
-    try {
-        return await axios.post(GRAPH_BASE, payload, { headers: headers() });
-    } catch (e) { console.error('sendLanguageListPage3 error', e?.response?.data || e.message); }
+    return postWhatsAppMessage(payload, 'sendLanguageListPage3');
 }
 
 export async function sendGenderButtons(to, userLang = 'en') {
@@ -429,9 +486,7 @@ export async function sendGenderButtons(to, userLang = 'en') {
       }
     }
   }
-  try {
-    return await axios.post(GRAPH_BASE, payload, { headers: headers() })
-  } catch (e) { console.error('sendGenderButtons error', e?.response?.data || e.message) }
+  return postWhatsAppMessage(payload, 'sendGenderButtons');
 }
 
 export async function sendLocationRequest(to, userLang = 'en') {
@@ -445,11 +500,7 @@ export async function sendLocationRequest(to, userLang = 'en') {
       action: { name: 'send_location' }
     }
   };
-  try {
-    return await axios.post(GRAPH_BASE, payload, { headers: headers() });
-  } catch (e) {
-    console.error('sendLocationRequest error', e?.response?.data || e.message);
-  }
+  return postWhatsAppMessage(payload, 'sendLocationRequest');
 }
 
 export async function sendConsentButtons(to, userLang = 'en') {
@@ -468,9 +519,7 @@ export async function sendConsentButtons(to, userLang = 'en') {
       }
     }
   }
-  try {
-    return await axios.post(GRAPH_BASE, payload, { headers: headers() })
-  } catch (e) { console.error('sendConsentButtons error', e?.response?.data || e.message) }
+  return postWhatsAppMessage(payload, 'sendConsentButtons');
 }
 
 // --- Proactive Alert Messages ---
@@ -491,7 +540,7 @@ export async function sendVaccinationList(to, sessionData) {
       action: {
         button: 'Choose a Center',
         sections: [{
-          title: `${sessionData.district}, ${sessionData.state}`,
+          title: `${sessionData.district || ''}, ${sessionData.state || ''}`.replace(/^,\s*|,\s*$/g, '').substring(0, 24) || 'Vaccination Centers',
           rows: centers.map((center, index) => ({
             id: `vaccine_center_${index + 1}`,
             title: center.name.substring(0, 24),
@@ -501,12 +550,8 @@ export async function sendVaccinationList(to, sessionData) {
       }
     }
   };
-  try {
-    console.log(`Sending vaccination list to ${to}`);
-    return await axios.post(GRAPH_BASE, payload, { headers: headers() });
-  } catch (e) {
-    console.error('sendVaccinationList error', e?.response?.data || e.message);
-  }
+  console.log(`Sending vaccination list to ${to}`);
+  return postWhatsAppMessage(payload, 'sendVaccinationList');
 }
 
 export async function sendOutbreakList(to, outbreakData) {
@@ -525,7 +570,7 @@ export async function sendOutbreakList(to, outbreakData) {
       action: {
         button: 'View Alerts',
         sections: [{
-          title: `Reported on ${new Date().toLocaleDateString('en-IN')}`,
+          title: `Reported on ${new Date().toLocaleDateString('en-IN')}`.substring(0, 24),
           rows: outbreaks.map((outbreak, index) => ({
             id: `outbreak_alert_${index + 1}`,
             title: outbreak.disease.substring(0, 24),
@@ -535,12 +580,8 @@ export async function sendOutbreakList(to, outbreakData) {
       }
     }
   };
-  try {
-    console.log(`Sending outbreak alert to ${to}`);
-    return await axios.post(GRAPH_BASE, payload, { headers: headers() });
-  } catch (e) {
-    console.error('sendOutbreakList error', e?.response?.data || e.message);
-  }
+  console.log(`Sending outbreak alert to ${to}`);
+  return postWhatsAppMessage(payload, 'sendOutbreakList');
 }
 
 // ===================================================================
@@ -549,25 +590,43 @@ export async function sendOutbreakList(to, outbreakData) {
 
 export async function processOnboardingMessage(rawMessage) 
 {
-  const from = rawMessage.from;
+  const from = rawMessage?.from;
+  if (!from) return;
+
   let user = await getUserByPhone(from);
 
   if (!user) {
     user = await createUserForOnboarding(from);
+    if (!user) {
+      console.error(`Failed to initialize user record for ${from}; database may be unavailable.`);
+      return;
+    }
     await sendStartButtons(from);
     return;
   }
 
   const msgType = rawMessage.type;
-  if (msgType === 'image') 
-  {
-    // If a user sends an image, handle it with a dedicated function
-    await handleImageMessage(user, from, rawMessage.image);
-    return; // Stop further processing
-  }
-  
+
+  // If user is already onboarded (or tapped "Ask a Question"), delegate to chat handler
   if (user.onboarding_step === 'done' || user.verified) {
+    if (msgType === 'image') {
+      if (rawMessage.image?.caption?.trim()) {
+        await processChatMessage({
+          ...rawMessage,
+          text: { body: rawMessage.image.caption.trim() },
+          _directImageMediaId: rawMessage.image.id
+        });
+        return;
+      }
+      await handleImageMessage(user, from, rawMessage.image);
+      return;
+    }
     await processChatMessage(rawMessage);
+    return;
+  }
+
+  if (msgType === 'image') {
+    await handleImageMessage(user, from, rawMessage.image);
     return;
   }
   
@@ -630,8 +689,12 @@ async function handleButtonReply(user, from, btnId, rawMessage) {
       await sendLanguageListPage1(from);
       break;
     case 'ask_question':
-      await updateUserByPhone(from, { onboarding_step: 'done', verified: true });
-      await sendText(from, getTranslatedText(userLang, 'skipSetup'));
+      await updateUserByPhone(from, {
+        native_language: userLang || 'en',
+        onboarding_step: 'done',
+        verified: true
+      });
+      await sendText(from, getTranslatedText(userLang || 'en', 'skipSetup'));
       break;
     case 'later':
       await updateUserByPhone(from, { onboarding_step: null });
@@ -736,17 +799,30 @@ async function handleTextReply(user, from, text) {
  * @param {object} imageObject - The image object from the webhook payload.
  */
 async function handleImageMessage(user, from, imageObject) {
-  const mediaId = imageObject.id;
+  const mediaId = imageObject?.id;
   const userLang = user.native_language || 'en';
+
+  if (!mediaId) {
+    await sendText(from, getTranslatedText(userLang, 'messageNotSupported'));
+    return;
+  }
 
   console.log(`Received image from ${from} with Media ID: ${mediaId}`);
 
-  // Save the media ID to the user's profile to indicate we are waiting for a description
-  await updateUserByPhone(from, { pending_media_id: mediaId });
+  // If user has not finished or skipped onboarding yet, complete quick access or prompt them
+  if (user.onboarding_step !== 'done' && !user.verified) {
+    await updateUserByPhone(from, {
+      native_language: userLang,
+      onboarding_step: 'done',
+      verified: true,
+      pending_media_id: mediaId
+    });
+  } else {
+    // Save the media ID to the user's profile to indicate we are waiting for a description
+    await updateUserByPhone(from, { pending_media_id: mediaId });
+  }
 
-  // Prompt the user for more details
-  // TODO: Add this new key to your translations object
-  const promptText = getTranslatedText(userLang, 'imageDescriptionPrompt', "Thank you for the image. Please describe your symptoms or question related to this image.");
+  const promptText = getTranslatedText(userLang, 'imageDescriptionPrompt');
   await sendText(from, promptText);
 }
 

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Publish local health notices</title>
+<style>
+body{font:1rem system-ui,sans-serif;background:#f0f7f4;color:#15362d;margin:2rem auto;padding:0 1rem;max-width:34rem}
+form{background:white;padding:1.25rem;border-radius:.75rem;display:grid;gap:.9rem}
+label{display:grid;gap:.25rem}input,select,textarea,button{font:inherit;padding:.65rem;border:1px solid #778c84;border-radius:.35rem}
+button{background:#12664f;color:white;cursor:pointer}output{overflow-wrap:anywhere}
+</style>
+<h1>Publish local health notices</h1>
+<form id="notice">
+<label>Worker access key<input id="key" type="password" required autocomplete="off"></label>
+<label>Notice type<select name="kind"><option value="session">Vaccination session</option><option value="outbreak">District outbreak notice</option></select></label>
+<label>State<input name="state" required maxlength="80"></label>
+<label>District<input name="district" required maxlength="80"></label>
+<label>Date<input name="event_date" type="date" required></label>
+<label>Pincode for vaccination sessions<input name="pincode" inputmode="numeric" pattern="[1-9][0-9]{5}"></label>
+<label>Session venue<input name="venue" maxlength="150"></label>
+<label>Official recommended action for outbreak notices<textarea name="action" maxlength="300"></textarea></label>
+<label>Source link required for outbreak notices<input name="source_url" type="url" maxlength="500"></label>
+<label>Notice ID for rescheduling or correcting a notice<input name="id" autocomplete="off"></label>
+<button>Publish notice</button>
+<output id="result" aria-live="polite"></output>
+</form>
+<script>
+const form = document.querySelector('#notice');
+const result = document.querySelector('#result');
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    const fields = Object.fromEntries(new FormData(form));
+    const response = await fetch('/api/health-notices', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + document.querySelector('#key').value },
+      body: JSON.stringify(fields)
+    });
+    if (!response.ok) throw new Error('Could not publish the notice (' + response.status + '). Check the fields and access key.');
+    const notice = await response.json();
+    form.elements.id.value = notice.id;
+    result.value = 'Published revision ' + notice.revision + '. Notice ID ' + notice.id;
+  } catch (error) {
+    result.value = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>

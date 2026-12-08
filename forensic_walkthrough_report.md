@@ -1,5 +1,12 @@
 # Forensic Walkthrough Report: SwasthyaSathi
 
+> **Production Update Addendum (2026-12-07):** This report reflects the initial pre-deployment codebase audit (`2026-07-09`). Following the walkthrough, the codebase was migrated and deployed live to Vercel (`https://swasthyasathi-rho.vercel.app`) with key changes:
+> - **AI Engine**: Migrated from Perplexity `sonar` to **Google Gemini (`gemini-3.5-flash-lite`)** with `inlineData` image support and Gemini + MyMemory translation fallbacks (`services.js`, `chat.js`).
+> - **Database**: Provisioned Supabase project `mxwbrxlmrmyhmqjfhwbw` (`ap-south-1`), created [schema.sql](file:///d:/SwasthyaSathi/schema.sql) with partial indexes and Row Level Security enabled, and added `checkDatabaseHealth()` in [db.js](file:///d:/SwasthyaSathi/db.js).
+> - **Geocoding**: Added automatic OpenStreetMap Nominatim fallback (`parseNominatimResult`) when OpenCage fails.
+> - **Bug Fixes & Security**: Fixed `"type": "module"` in `package.json`, fixed non-English `imageDescriptionPrompt` crash and WhatsApp 20-char/24-char length limits in `onboarding.js`, fixed `"Ask a Question"` `native_language` lockout, enforced `user.consent !== false` before saving `chat_history`, added optional `X-Hub-Signature-256` signature verification (`verifyMetaSignature`), message deduplication, `/health`, `/privacy`, `/terms`, and Vercel Cron endpoints (`/api/cron/*`) via [vercel.json](file:///d:/SwasthyaSathi/vercel.json).
+> - **Testing & Live Verification**: Added automated unit/endpoint tests ([tests/app.test.js](file:///d:/SwasthyaSathi/tests/app.test.js), `npm test`) and live integration diagnostics ([scripts/verify.js](file:///d:/SwasthyaSathi/scripts/verify.js), `npm run verify`).
+
 ## 1. Project Name & One-Line Purpose
 **SwasthyaSathi** is a multilingual, AI-powered WhatsApp chatbot designed to democratize public healthcare access, symptom analysis, and localized health alert dissemination across rural India.
 

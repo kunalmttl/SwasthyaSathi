@@ -39,14 +39,16 @@ The result: a **proactive, multilingual, AI-powered health assistant** that tran
 
 ## ✨ Key Features
 
-- **🗣️ Multilingual Onboarding:** Interactive registration in multiple Indian languages using IndicTrans2.
-- **🧠 Hybrid Intent Recognition (Rasa + Node.js):** Classifies user messages into simple FAQs or escalates complex medical ones to the AI.
-- **🩺 Medical & Vision AI:** Accepts images (like prescriptions or skin issues) and text to provide context-aware health analysis.
-- **🔔 Proactive Health Alerts:** Daily automation scripts send localized outbreak and vaccination notifications using official health APIs.
-- **☁️ Scalable User Database:** Stores user data, preferences, and consent in Supabase (PostgreSQL).
-- **💬 WhatsApp Integration:** Real-time conversation using the official WhatsApp Cloud API.
-- **📍 Smart Location Detection:** Automatically fetches location from WhatsApp’s “Share Location” feature and maps it to the nearest pincode.
-- **🔐 Safety-First Design:** Emergency or critical symptoms are identified early and routed directly to healthcare professionals.
+- **🗣️ Multilingual Onboarding:** Interactive registration across 9 built-in prompt languages (`en`, `hi`, `bn`, `te`, `ta`, `gu`, `mr`, `pa`, `ur`) and a 22-language selector list with Google Translate + Gemini/MyMemory fallbacks.
+- **🧠 Unified NLU & Context Routing (`nlu.js`, `chat.js`, `public-health.js`):** Classifies both WhatsApp voice notes and text queries into `medical_query`, `vaccination_session`, `vaccination_schedule`, `nearby_hospitals`, `emergency`, `greeting`, or `unknown`—separating onboarding from unified intent execution and `reset profile` commands.
+- **🎙️ Voice-First & Dual Text + Voice Output (`speech.js`, `public-health.js`):** Understands multilingual voice notes via Gemini audio NLU and replies with **both** localized text in the user's database `native_language` (or detected spoken language) **and** a synthesized Ogg Opus voice message (`gemini-3.1-flash-tts-preview` + FFmpeg).
+- **🏥 Nearby Hospital & Vaccination Lookup (`services.js`, `vaccination.js`):** Finds nearby hospitals ranked by distance via OpenStreetMap Nominatim (or prompts for location if unknown) and checks worker-published vaccination sessions (`health_notices`) with CoWIN `v5` fallback.
+- **🩺 Medical & Vision AI:** Powered by **Google Gemini (`gemini-3.5-flash-lite`)**, accepting text and WhatsApp images (captioned or follow-up descriptions) for structured health analysis.
+- **🔔 Local Health Worker Notices & Proactive Alerts:** `/health-worker` publisher UI + `/api/cron/*` endpoints and CLI scripts (`public-health.js`) for local vaccination sessions and district outbreak advisories (see [PUBLIC_HEALTH_PILOT.md](PUBLIC_HEALTH_PILOT.md)).
+- **☁️ Scalable User Database:** Stores user profiles, preferences, and consent in **Supabase (PostgreSQL)** with Row Level Security (RLS).
+- **💬 WhatsApp Integration:** Real-time conversation using the official Meta WhatsApp Cloud API (`v23.0`).
+- **📍 Smart Location Detection:** Resolves WhatsApp “Share Location” coordinates to pincode/district/state using OpenCage with automatic OpenStreetMap Nominatim fallback.
+- **🔐 Privacy & Safety-First Design:** Consent-gated chat history logging, mandatory medical disclaimers, `reset profile` erasure, and optional `X-Hub-Signature-256` webhook verification.
 
 ---
 
@@ -59,18 +61,19 @@ This project is built as a **modular Node.js application**, designed for scalabi
 | :--- | :--- |
 | **Framework** | **Node.js** with **Express.js** |
 | **Database** | **Supabase (PostgreSQL)** |
-| **AI & NLP** | **Rasa NLU**, **Perplexity API**, **IndicTrans2** |
-| **Image Handling** | WhatsApp Media API + AI Vision Model |
-| **Automation** | Node.js Cron Jobs for proactive alerts |
-| **Integration** | **WhatsApp Cloud API** for real-time messaging |
-| **Environment Management** | `.env` variables (ignored via `.gitignore`) |
+| **AI & NLP** | **Google Gemini API (`gemini-3.5-flash-lite`)**, **Google Translate / MyMemory fallback** |
+| **Image Handling** | WhatsApp Media API (`v23.0`) + Gemini Vision (`inlineData`) |
+| **Geocoding** | OpenCage API + OpenStreetMap Nominatim fallback |
+| **Automation** | Vercel Cron Jobs (`/api/cron/*`) & standalone Node.js scripts |
+| **Hosting** | **Vercel Serverless** (`https://swasthyasathi-rho.vercel.app`) |
+| **Integration** | **WhatsApp Cloud API (`v23.0`)** for real-time messaging |
+| **Environment Management** | `.env` variables (see `.env.example`, ignored via `.gitignore`) |
 
 ### Core Architectural Concepts:
-- **Hybrid AI Flow:** Rasa handles intents → routes complex cases to an advanced LLM.
-- **Stateless Backend:** Every request verified via API key or token; no session persistence.
-- **Multimodal Analysis:** Accepts text + image + location inputs for context-rich interaction.
-- **Proactive Automation:** Outbreak and vaccination alerts run as standalone cron jobs.
-- **Language Intelligence:** IndicTrans2 enables support for major Indian languages.
+- **Stateful Onboarding + Stateless Webhook:** Finite-state onboarding persisted in Supabase → registered users route straight to multimodal Gemini triage.
+- **Resilient Fallbacks:** Translation falls back from Google Translate to Gemini and MyMemory; reverse geocoding falls back from OpenCage to OpenStreetMap Nominatim.
+- **Multimodal Analysis:** Accepts text + image (`inlineData`) + location inputs with user consent checks.
+- **Proactive Automation:** Outbreak and CoWIN `v5` vaccination alerts run via Vercel Cron (`/api/cron/outbreaks`, `/api/cron/vaccinations`) or standalone CLI scripts.
 
 ---
 
@@ -93,14 +96,13 @@ Below are key screens and scenarios you can capture for your README or presentat
 - Users communicate via WhatsApp.
 - Messages (text, image, or location) are received through **WhatsApp Cloud API**.
 
-**2️⃣ NLP Router**
-- Message passed to **Rasa NLU** → determines intent.
-- Simple FAQs answered instantly.
-- Complex queries routed to **AI Analyzer**.
+**2️⃣ Onboarding & Unified NLU Router**
+- Finite state machine in `onboarding.js` collects language, demographics, location, chronic conditions, and explicit consent.
+- Unified NLU in `nlu.js` classifies both voice notes and onboarded text/image queries before routing through `executeIntentPipeline` (`public-health.js`) for clinical triage, vaccination sessions/schedules, nearby hospitals, or emergency guidance.
 
-**3️⃣ AI Analyzer**
-- Uses **Perplexity API** for advanced reasoning.
-- Handles both text and images (multimodal analysis).
+**3️⃣ AI Analyzer & Dual Text + Voice Output**
+- Uses **Google Gemini API (`gemini-3.5-flash-lite`)** for NLU classification and multimodal clinical triage reasoning (text + Base64 `inlineData` images).
+- Replies are localized into the user's DB `native_language` (falling back to detected spoken language) and delivered as **both** WhatsApp text and an Ogg Opus voice note (`gemini-3.1-flash-tts-preview` + `@ffmpeg-installer/ffmpeg`).
 
 **4️⃣ Database Layer**
 - **Supabase** stores:
@@ -121,22 +123,29 @@ Below are key screens and scenarios you can capture for your README or presentat
 ## 🧩 Directory Structure (Simplified)
 
 ```
-
 SwasthyaSathi/
 │
-├── index.js               # Main server entry point
-├── chat.js                # WhatsApp message handling logic
-├── onboarding.js          # Multilingual user registration flow
-├── outbreak.js            # Outbreak data fetch & alert script
-├── vaccination.js         # Vaccination drive alert script
-├── services.js            # Helper functions / external API calls
-├── supabaseClient.js      # Database connection & queries
-├── db.js                  # (Optional) Database utilities
-├── .env                   # Local environment variables (ignored)
-├── .gitignore             # Ignore sensitive files like .env
-└── package.json           # Project metadata & dependencies
-
-````
+├── index.js               # Main Express server, webhooks, /health, /privacy, /terms, /health-worker & cron routes
+├── nlu.js                 # Unified Gemini NLU intent classifier & slot extractor (voice & text)
+├── public-health.js       # Unified intent execution pipeline, voice replies & opt-in alert dispatching
+├── speech.js              # PCM-to-Ogg-Opus converter (@ffmpeg-installer/ffmpeg)
+├── worker.html            # Local health worker notice publisher UI
+├── chat.js                # WhatsApp message, image, location & interactive alert handling
+├── onboarding.js          # Multilingual user registration state machine & WhatsApp UI builders
+├── outbreak.js            # Legacy outbreak data fetch & alert broadcaster
+├── vaccination.js         # Legacy CoWIN v5 vaccination drive alert broadcaster
+├── services.js            # Gemini AI, translation fallbacks, geocoding, hospital search & WhatsApp media fetch
+├── db.js                  # Active Supabase client, health check & CRUD helpers
+├── schema.sql             # Base PostgreSQL schema with partial indexes & RLS policies
+├── migrations/001_public_health.sql # Public-health pilot tables & opt-in columns
+├── PUBLIC_HEALTH_PILOT.md # Pilot deployment, pricing & verification guide
+├── vercel.json            # Vercel Express bundling, ffmpeg includeFiles & daily Cron configuration
+├── .env.example           # Environment variable template
+├── scripts/verify.js      # Live API & DB integration verifier (`npm run verify`)
+├── tests/                 # Automated unit, pilot & endpoint test suites (`npm test`)
+├── .gitignore             # Ignores .env, keys.txt, .vercel, node_modules, etc.
+└── package.json           # Project metadata, ESM config & npm scripts
+```
 
 ---
 
@@ -148,20 +157,11 @@ Follow these steps to set up the project locally:
 ```bash
 git clone https://github.com/kunalmttl/SwasthyaSathi.git
 cd SwasthyaSathi
-````
-
-### 2. Configure Environment Variables:
-
-Create a `.env` file in the root directory:
-
-```env
-SUPABASE_URL=your_supabase_project_url
-SUPABASE_KEY=your_supabase_api_key
-WHATSAPP_ACCESS_TOKEN=your_meta_whatsapp_token
-RASA_API_URL=your_rasa_endpoint
-PERPLEXITY_API_KEY=your_perplexity_key
-PORT=3000
 ```
+
+### 2. Configure Environment Variables & Database:
+
+Copy `.env.example` to `.env` and fill in your credentials (`VERIFY_TOKEN`, `WHATSAPP_TOKEN`, `PHONE_NUMBER_ID`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, etc.), then apply [schema.sql](schema.sql) to your Supabase database.
 
 ### 3. Install Dependencies:
 
@@ -169,20 +169,28 @@ PORT=3000
 npm install
 ```
 
-### 4. Run the Development Server:
+### 4. Verify & Test:
 
 ```bash
-npm run dev
+npm test          # Run automated unit & webhook endpoint tests
+npm run verify    # Verify live Supabase, WhatsApp, Gemini, Geocoding, Translation & CoWIN APIs
 ```
 
-### 5. Run Automated Alert Scripts (optional):
+### 5. Run Locally or Deploy:
 
 ```bash
-node vaccination.js
-node outbreak.js
+npm run dev       # Local server with watch mode (port 5000)
+npm start         # Standard local start
 ```
 
-Your WhatsApp-based chatbot will now be live on your configured webhook URL.
+### 6. Run Automated Alert Scripts (optional):
+
+```bash
+npm run alerts:vaccination
+npm run alerts:outbreak
+```
+
+Your WhatsApp-based chatbot is ready locally or via Vercel (`vercel deploy --prod`).
 
 ---
 
@@ -190,11 +198,11 @@ Your WhatsApp-based chatbot will now be live on your configured webhook URL.
 
 | Phase       | Feature                                 | Description                                                 |
 | :---------- | :-------------------------------------- | :---------------------------------------------------------- |
-| **Phase 2** | 🎙️ Voice Queries                       | Add Speech-to-Text for voice-based inputs.                  |
+| **Phase 2** | 🎙️ Voice Queries *(Live)*              | Voice NLU classification + dual localized text and Ogg Opus audio replies. |
 | **Phase 3** | 💊 Prescription-based Reminders         | Analyze prescription images and schedule medication alerts. |
 |             | 🤰 Pregnancy Journey Tracker            | Personalized guidance for expectant mothers.                |
 | **Phase 4** | 🏥 Government Health Record Integration | Connect ABHA & CoWIN APIs for verified data access.         |
-| **Phase 5** | 👩‍⚕️ Doctor Directory                  | Fetch nearby verified clinics and doctors.                  |
+| **Phase 5** | 👩‍⚕️ Clinic & Hospital Locator *(Live)* | Finds nearby hospitals via OpenStreetMap Nominatim with distance & Maps links. |
 
 ---
 
@@ -213,7 +221,7 @@ Your WhatsApp-based chatbot will now be live on your configured webhook URL.
 ## 🧠 Key Differentiators
 
 * **WhatsApp-first platform** — no apps or websites required.
-* **Deep multilingual AI** — powered by IndicTrans2 and Rasa.
+* **Deep multilingual AI** — powered by Google Gemini (`gemini-3.5-flash-lite`) with multi-provider translation fallbacks.
 * **Safety-first AI pipeline** — intercepts emergencies.
 * **Proactive automation** — daily health alerts & reminders.
 * **Scalable & modular backend** — easy to expand with new health modules.

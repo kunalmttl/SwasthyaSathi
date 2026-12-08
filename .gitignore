@@ -54,3 +54,8 @@ Thumbs.db
 *.njsproj
 *.sln
 *.swp
+
+keys.txt
+.vercel
+
+.vercel

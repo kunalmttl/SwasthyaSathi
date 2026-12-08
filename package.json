@@ -1,15 +1,28 @@
 {
   "name": "swasthyasathi",
   "version": "1.0.0",
+  "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "test": "node --test tests/*.test.js",
+    "verify": "node scripts/verify.js",
+    "alerts:outbreak": "node public-health.js outbreak",
+    "alerts:vaccination": "node public-health.js session"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "whatsapp-bot",
+    "healthcare",
+    "public-health",
+    "multilingual",
+    "ai"
+  ],
+  "author": "Team Null & Void Inc.",
   "license": "ISC",
-  "description": "",
+  "description": "Multilingual AI-driven WhatsApp public health chatbot",
   "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@google-cloud/translate": "^9.2.0",
     "@supabase/supabase-js": "^2.57.4",
     "@vitalets/google-translate-api": "^9.2.1",

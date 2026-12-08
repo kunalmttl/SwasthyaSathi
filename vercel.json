@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "index.js": {
+      "includeFiles": "{worker.html,node_modules/@ffmpeg-installer/**}",
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    { "path": "/api/cron/outbreaks", "schedule": "0 3 * * *" },
+    { "path": "/api/cron/vaccinations", "schedule": "30 3 * * *" }
+  ]
+}

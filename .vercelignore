@@ -1,0 +1,16 @@
+.env
+.env.*
+keys.txt
+node_modules/
+rasa_env/
+.rasa/
+resources/
+tests/
+scripts/
+*.pptx
+*.mp4
+*.pdf
+*.md
+*.tex
+test.txt
+testSupabase.js
