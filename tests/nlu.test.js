@@ -35,10 +35,13 @@ describe('NLU Intent Parsing & Classification', () => {
     assert.deepEqual(
       [...NLU_INTENTS].sort(),
       [
+        'asha_handoff',
         'emergency',
         'greeting',
         'medical_query',
         'nearby_hospitals',
+        'onboarding_settings',
+        'prescription_analysis',
         'unknown',
         'vaccination_schedule',
         'vaccination_session',

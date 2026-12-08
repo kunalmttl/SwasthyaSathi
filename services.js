@@ -236,51 +236,21 @@ export function splitTextForMyMemory(text, maxLen = 450) {
   return chunks;
 }
 
-/**
- * Gets a detailed medical analysis from the Google Gemini API (supports text + Base64 images).
- * @param {string} userQuery The user's health query, translated to English.
- * @param {object} userProfile The user's profile data from Supabase.
- * @param {string|null} imageBase64 Optional Base64 image data URI.
- * @returns {Promise<string>} The AI-generated analysis.
- */
-export async function getGeminiAnalysis(userQuery, userProfile = {}, imageBase64 = null) {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    console.error('Gemini API error: GEMINI_API_KEY is not configured');
-    return "I'm sorry, the AI medical analysis service is currently not configured. Please contact an administrator or consult a doctor directly if your condition is serious.";
-  }
-
+function formatPatientProfileContext(userProfile = {}) {
   const hasConsent = userProfile?.consent !== false;
   const locationContext = hasConsent
     ? `${userProfile?.city || ''}, ${userProfile?.state || ''}`.replace(/^,\s*|,\s*$/g, '') || 'Not provided'
     : 'Not provided';
 
-  const systemPrompt = `
-    You are SwasthyaSathi, an expert AI medical analysis assistant. Your role is to analyze a user's health query based on their provided profile and give a structured, safe, and helpful response.
-
-    **User Profile for Context:**
+  return `**User Profile for Context:**
     - **Name:** ${hasConsent && userProfile?.full_name ? userProfile.full_name : 'Not provided'}
     - **Age:** ${hasConsent && userProfile?.age ? userProfile.age : 'Not provided'}
     - **Gender:** ${hasConsent && userProfile?.gender ? userProfile.gender : 'Not provided'}
     - **Location:** ${locationContext}
-    - **Chronic Conditions:** ${hasConsent && userProfile?.chronic_conditions?.length ? userProfile.chronic_conditions.join(', ') : 'None'}
+    - **Chronic Conditions:** ${hasConsent && userProfile?.chronic_conditions?.length ? userProfile.chronic_conditions.join(', ') : 'None'}`;
+}
 
-    **Your Task:**
-    Provide a **short, WhatsApp-friendly response** using icons for readability. Keep it concise, with no long paragraphs. Always follow this format:
-
-    *⚠️ Severity:* [Low / Medium / High / Critical]  
-    *🩺 Issue:* [1–2 line summary of possible issue]  
-    *✅ Next Steps:*  
-    1️⃣ [short action step]  
-    2️⃣ [short action step]  
-    3️⃣ [short action step]  
-
-    *🏠 Remedies:* [very short safe remedies, or say "Consult a doctor for treatment advice"]  
-
-    Always end with this disclaimer exactly:  
-    "Disclaimer: This is AI-generated advice and not a substitute for professional medical consultation. Please see a doctor for an accurate diagnosis."
-    `;
-
+function buildGeminiUserParts(userQuery, imageBase64 = null) {
   const parts = [{ text: userQuery }];
   if (imageBase64) {
     const parsedImage = parseDataUri(imageBase64);
@@ -293,6 +263,15 @@ export async function getGeminiAnalysis(userQuery, userProfile = {}, imageBase64
       });
     }
   }
+  return parts;
+}
+
+async function callGeminiClinical({ systemPrompt, userQuery, imageBase64 = null, fallbackMessage }) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    console.error('Gemini API error: GEMINI_API_KEY is not configured');
+    return "I'm sorry, the AI medical analysis service is currently not configured. Please contact an administrator or consult a doctor directly if your condition is serious.";
+  }
 
   const { model, url } = getGeminiEndpoint();
   const payload = {
@@ -302,7 +281,7 @@ export async function getGeminiAnalysis(userQuery, userProfile = {}, imageBase64
     contents: [
       {
         role: 'user',
-        parts
+        parts: buildGeminiUserParts(userQuery, imageBase64)
       }
     ],
     generationConfig: {
@@ -328,8 +307,82 @@ export async function getGeminiAnalysis(userQuery, userProfile = {}, imageBase64
     return analysis;
   } catch (error) {
     console.error('Gemini API error:', error.response?.data || error.message);
-    return "I'm sorry, I am unable to process your medical query at this moment. Please try again later or consult a doctor directly if your condition is serious.";
+    return fallbackMessage;
   }
+}
+
+/**
+ * Gets a detailed medical analysis from the Google Gemini API (supports text + Base64 images).
+ * @param {string} userQuery The user's health query, translated to English.
+ * @param {object} userProfile The user's profile data from Supabase.
+ * @param {string|null} imageBase64 Optional Base64 image data URI.
+ * @returns {Promise<string>} The AI-generated analysis.
+ */
+export async function getGeminiAnalysis(userQuery, userProfile = {}, imageBase64 = null) {
+  const systemPrompt = `
+    You are SwasthyaSathi, an expert AI medical analysis assistant. Your role is to analyze a user's health query based on their provided profile and give a structured, safe, and helpful response.
+
+    ${formatPatientProfileContext(userProfile)}
+
+    **Your Task:**
+    Provide a **short, WhatsApp-friendly response** using icons for readability. Keep it concise, with no long paragraphs. Always follow this format:
+
+    *⚠️ Severity:* [Low / Medium / High / Critical]  
+    *🩺 Issue:* [1–2 line summary of possible issue]  
+    *✅ Next Steps:*  
+    1️⃣ [short action step]  
+    2️⃣ [short action step]  
+    3️⃣ [short action step]  
+
+    *🏠 Remedies:* [very short safe remedies, or say "Consult a doctor for treatment advice"]  
+
+    Always end with this disclaimer exactly:  
+    "Disclaimer: This is AI-generated advice and not a substitute for professional medical consultation. Please see a doctor for an accurate diagnosis."
+    `;
+
+  return callGeminiClinical({
+    systemPrompt,
+    userQuery,
+    imageBase64,
+    fallbackMessage:
+      "I'm sorry, I am unable to process your medical query at this moment. Please try again later or consult a doctor directly if your condition is serious."
+  });
+}
+
+/**
+ * Analyzes an uploaded prescription, medicine strip, or diagnostic lab report image.
+ * Never invents unreadable handwriting; highlights verification questions for a pharmacist or doctor.
+ */
+export async function getPrescriptionAnalysis(userQuery, userProfile = {}, imageBase64 = null) {
+  const systemPrompt = `
+    You are SwasthyaSathi, an AI prescription and medical report assistant. Carefully examine the attached prescription, medicine package, or lab report image alongside the user's question.
+
+    ${formatPatientProfileContext(userProfile)}
+
+    **Safety Rules:**
+    - If handwriting or labels are blurry/unreadable, state clearly what is unclear instead of guessing drug names or dosages.
+    - Never tell the patient to stop prescribed chronic medication without talking to their doctor.
+    - Flag obvious timing/precaution reminders (e.g., check before/after food, alcohol/drowsiness warnings, duplicate ingredients, or allergies relative to chronic conditions).
+
+    **Response Format (WhatsApp-friendly):**
+    *💊 Identified Medicines / Tests:* [clear bullet list or note what is illegible]
+    *📋 Plain-Language Purpose:* [simple explanation of what these items or lab values generally address]
+    *⏰ Safety & Precautions:* [key precautions to confirm]
+    *🩺 Ask Your Doctor / Pharmacist:*
+    1️⃣ [question 1]
+    2️⃣ [question 2]
+
+    Always end with this disclaimer exactly:
+    "Disclaimer: This is AI-generated advice and not a substitute for professional medical consultation. Please verify exact dosage with a licensed doctor or pharmacist."
+    `;
+
+  return callGeminiClinical({
+    systemPrompt,
+    userQuery: userQuery || 'Please explain the medicines, dosage, and instructions shown in this medical image.',
+    imageBase64,
+    fallbackMessage:
+      'I could not read that prescription or report clearly. Please share a clearer photo in good lighting or consult a pharmacist or doctor directly.'
+  });
 }
 
 /**
@@ -566,7 +619,8 @@ export async function downloadWhatsAppMedia(mediaId, kind) {
     });
 
     const mediaUrl = urlResponse.data?.url;
-    const mimeType = (urlResponse.data?.mime_type || '').split(';')[0];
+    const rawMime = (urlResponse.data?.mime_type || '').split(';')[0].trim().toLowerCase();
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
 
     if (!mediaUrl || !mimeType.startsWith(kind + '/')) {
       throw new Error('Media URL not found in WhatsApp API response.');

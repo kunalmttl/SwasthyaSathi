@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { processOnboardingMessage } from './onboarding.js';
 import { checkDatabaseHealth } from './db.js';
 import { processPublicHealthMessage, saveNotice, sendHealthNotices, validateNotice } from './public-health.js';
+import { ashaEnabled, ashaRouter, routeAshaMessage } from './asha.js';
 
 const app = express();
 
@@ -17,6 +18,7 @@ app.use(
     }
   })
 );
+app.use('/asha', ashaRouter);
 
 // Track recently processed WhatsApp message IDs to suppress Meta webhook retry duplicates
 const processedMessageIds = new Map();
@@ -25,15 +27,20 @@ const DEDUP_TTL_MS = 5 * 60 * 1000;
 function isDuplicateMessage(msgId) {
   if (!msgId) return false;
   const now = Date.now();
-  // Prune expired entries occasionally
+  const ts = processedMessageIds.get(msgId);
+  if (ts !== undefined && now - ts <= DEDUP_TTL_MS) return true;
+  return false;
+}
+
+function markMessageProcessed(msgId) {
+  if (!msgId) return;
+  const now = Date.now();
   if (processedMessageIds.size > 500) {
     for (const [id, ts] of processedMessageIds.entries()) {
       if (now - ts > DEDUP_TTL_MS) processedMessageIds.delete(id);
     }
   }
-  if (processedMessageIds.has(msgId)) return true;
   processedMessageIds.set(msgId, now);
-  return false;
 }
 
 export function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
@@ -55,7 +62,9 @@ export function getEnvSummary() {
     SUPABASE_URL: Boolean(process.env.SUPABASE_URL),
     SUPABASE_KEY: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY),
     GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY),
-    OPENCAGEDATA_API: Boolean(process.env.OPENCAGEDATA_API)
+    OPENCAGEDATA_API: Boolean(process.env.OPENCAGEDATA_API),
+    ASHA_PORTAL_ENABLED: ashaEnabled(),
+    ASHA_SUPABASE_PUBLIC_KEY: Boolean(process.env.ASHA_SUPABASE_PUBLIC_KEY?.trim())
   };
 }
 
@@ -160,9 +169,9 @@ app.get('/webhook', (req, res) => {
 });
 
 app.post('/webhook', async (req, res) => {
-  const appSecret = process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET;
+  const appSecret = (process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET)?.trim();
   const signature = req.get('x-hub-signature-256');
-  if (appSecret && !verifyMetaSignature(req.rawBody, signature, appSecret)) {
+  if ((ashaEnabled() && !appSecret) || (appSecret && !verifyMetaSignature(req.rawBody, signature, appSecret))) {
     console.warn('Rejected webhook request with invalid X-Hub-Signature-256');
     return res.sendStatus(401);
   }
@@ -175,11 +184,22 @@ app.post('/webhook', async (req, res) => {
 
     for (const msg of messages) {
       if (!msg?.from) continue;
-      try {
-        if (isDuplicateMessage(msg.id)) {
-          console.log(`Skipping duplicate WhatsApp message ID: ${msg.id}`);
-          continue;
+      if (isDuplicateMessage(msg.id)) {
+        console.log(`Skipping duplicate WhatsApp message ID: ${msg.id}`);
+        continue;
+      }
+      if (ashaEnabled()) {
+        try {
+          if (await routeAshaMessage(msg)) {
+            markMessageProcessed(msg.id);
+            continue;
+          }
+        } catch {
+          return res.sendStatus(503);
         }
+      }
+      try {
+        markMessageProcessed(msg.id);
         const allowPilot = Boolean(appSecret) || (!process.env.VERCEL && process.env.NODE_ENV !== 'production');
         if (!await processPublicHealthMessage(msg, allowPilot)) await processOnboardingMessage(msg);
       } catch {

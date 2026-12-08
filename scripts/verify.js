@@ -14,7 +14,16 @@ async function verifySupabase() {
   if (!client) {
     return { ok: false, message: 'Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY/SUPABASE_KEY' };
   }
-  const tables = ['users', 'chat_history', 'public_outbreaks', 'health_notices', 'health_notice_deliveries'];
+  const tables = [
+    'users',
+    'chat_history',
+    'public_outbreaks',
+    'health_notices',
+    'health_notice_deliveries',
+    'asha_workers',
+    'asha_cases',
+    'asha_messages'
+  ];
   const missingOrFailed = [];
   for (const table of tables) {
     const { error } = await client.from(table).select('*', { head: true, count: 'exact' });
@@ -131,6 +140,31 @@ async function verifyPilotSecurity() {
   return { ok: hasWorkerKey && hasAppSecret, message: parts.join(', ') };
 }
 
+async function verifyAshaPortal() {
+  const enabled = process.env.ASHA_PORTAL_ENABLED?.trim() === 'true';
+  const pubKey = process.env.ASHA_SUPABASE_PUBLIC_KEY?.trim();
+  const hasAppSecret = Boolean((process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET)?.trim());
+  let validPubKey = Boolean(pubKey?.startsWith('sb_publishable_'));
+  if (pubKey && !validPubKey) {
+    try {
+      validPubKey = JSON.parse(Buffer.from(pubKey.split('.')[1], 'base64url')).role === 'anon';
+    } catch {
+      validPubKey = false;
+    }
+  }
+  const client = getSupabaseClient();
+  let workerCount = 0;
+  if (client) {
+    const { count, error } = await client.from('asha_workers').select('*', { head: true, count: 'exact' }).eq('enabled', true);
+    if (!error) workerCount = count || 0;
+  }
+  const ok = enabled && validPubKey && hasAppSecret && workerCount > 0;
+  return {
+    ok,
+    message: `enabled=${enabled}, publicKey=${validPubKey ? 'valid' : 'missing/invalid'}, appSecret=${hasAppSecret ? 'set' : 'missing'}, enabledWorkers=${workerCount}`
+  };
+}
+
 async function verifyOpenCage() {
   const key = process.env.OPENCAGEDATA_API?.trim();
   if (!key) return { ok: false, message: 'OPENCAGEDATA_API not set (Nominatim fallback active)' };
@@ -210,6 +244,7 @@ async function main() {
     { name: 'Google Gemini AI', fn: verifyGemini, optional: false },
     { name: 'Google Gemini TTS', fn: verifyGeminiTts, optional: false },
     { name: 'Pilot Security Env', fn: verifyPilotSecurity, optional: true },
+    { name: 'ASHA Worker Portal', fn: verifyAshaPortal, optional: process.env.ASHA_PORTAL_ENABLED?.trim() !== 'true' },
     { name: 'OpenCage Geocoding', fn: verifyOpenCage, optional: true },
     { name: 'Effective Geocoder (OpenCage/Nominatim)', fn: verifyGeocodingFallback, optional: false },
     { name: 'Translation Service', fn: verifyTranslate, optional: false },
